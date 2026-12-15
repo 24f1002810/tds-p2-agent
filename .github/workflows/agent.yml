@@ -1,0 +1,71 @@
+name: tds-p2-agent
+
+# Runs the Telegram agent in ~5h45m slices, restarting itself, with an hourly cron as a safety net.
+# Only ONE run may use the Telegram login at a time (concurrency group below).
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 * * * *"
+
+concurrency:
+  group: tds-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  agent:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: write          # lets the last step re-dispatch this workflow
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install system packages and allow the sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap python3-venv python3-pandas python3-numpy python3-requests python3-bs4 python3-openpyxl >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid true && echo "sandbox OK"
+
+      - name: Python environment
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements.txt
+
+      - name: Run the agent
+        id: agent
+        continue-on-error: true
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION_STRING: ${{ secrets.TG_SESSION_STRING }}
+          STATUS_CHAT: ${{ secrets.STATUS_CHAT }}
+          BOT_USERNAME: ${{ secrets.BOT_USERNAME }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MODEL: ${{ secrets.MODEL }}
+          FALLBACK_MODELS: ${{ secrets.FALLBACK_MODELS }}
+          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+          GITHUB_LOGIN: ${{ secrets.GH_LOGIN }}
+          RUN_FOR_MIN: "345"
+          STOP_AT: ""
+          PYTHONUNBUFFERED: "1"
+        run: |
+          start=$(date +%s)
+          .venv/bin/python agent.py > /dev/null 2>agent.err || true
+          echo "elapsed=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
+          # stderr may hold a traceback: show only its last line (no task text is ever printed)
+          tail -n 1 agent.err || true
+
+      - name: Start the next slice
+        if: always() && steps.agent.outputs.elapsed > 600
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run agent.yml --ref "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY"

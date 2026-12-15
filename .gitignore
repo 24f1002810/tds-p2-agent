@@ -8,3 +8,10 @@ workspace/
 logs/
 __pycache__/
 .server_host
+sync_wsl.sh
+runt.sh
+agent.err
+runh.sh
+runh2.sh
+runs.sh
+tr.sh
