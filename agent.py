@@ -809,20 +809,21 @@ WORKFLOW
 
 def _llm_client():
     from openai import AsyncOpenAI
-    return AsyncOpenAI(api_key=LLM_KEY or "none", base_url=LLM_BASE or None, timeout=180, max_retries=0)
+    return AsyncOpenAI(api_key=LLM_KEY or "none", base_url=LLM_BASE or None, timeout=75, max_retries=0)
 
 
 _llm = None
 
 
 async def _chat(messages, tools):
+    """Call the LLM; on timeout / 429 / 5xx switch to the next model immediately, back off after a full cycle."""
     global _llm
     if _llm is None:
         _llm = _llm_client()
-    delay = 5
     models = [MODEL] + [m for m in FALLBACK_MODELS if m != MODEL]
-    for attempt in range(10):
-        model = models[attempt % len(models)] if attempt else MODEL
+    delay = 4
+    for attempt in range(len(models) * 6):
+        model = models[attempt % len(models)]
         try:
             return await _llm.chat.completions.create(model=model, messages=messages, tools=tools, temperature=0.2)
         except asyncio.CancelledError:
@@ -830,14 +831,15 @@ async def _chat(messages, tools):
         except Exception as e:
             body = ""
             try:
-                body = e.response.text[:300]
+                body = e.response.text[:200]
             except Exception:
                 pass
-            trail("LLM ERROR", f"{model} {type(e).__name__}: {str(e)[:120]} {body}")
-            if attempt == 9:
+            trail("LLM ERROR", f"{model} {type(e).__name__}: {str(e)[:100]} {body}")
+            if attempt == len(models) * 6 - 1:
                 raise
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 90)
+            if (attempt + 1) % len(models) == 0:        # tried every model: wait before the next round
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60)
 
 
 async def llm_loop(prompt: str) -> str:
@@ -1209,7 +1211,8 @@ async def main():
     if RUN_FOR_MIN:
         asyncio.ensure_future(_rotate_after(RUN_FOR_MIN))
     trail("STARTED", f"model={MODEL} bot=@{BOT_USERNAME}")
-    await _say(f"🤖 Agent online. Model: {MODEL}. Send !help for commands.")
+    sent = await _say(f"🤖 Agent online. Model: {MODEL}. Send !help for commands.")
+    trail("ONLINE MSG", f"posted id={getattr(sent, 'id', None)}")
     await client.run_until_disconnected()
 
 
